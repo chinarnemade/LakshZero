@@ -1,0 +1,58 @@
+﻿# Pilot protocol: no footage, derived data or athlete identities leave this Mac without Lakshya's written permission.
+
+# Private footage and derived data
+*.mp4
+*.mov
+*.m4v
+*.pdf
+bodyzero/results/
+bodyzero/videos/
+bodyzero/example_output/
+prototype/*_stickfigure.html
+BodyZero Pilot Analysis Report.md
+
+# Local databases
+*.sqlite
+*.db
+
+# Secrets and machine-specific files
+.env
+**/.env
+.claude/settings.local.json
+.DS_Store
+
+# Python environments and caches
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+.pytest_cache/
+**/.pytest_cache/
+
+# Frontend dependencies and builds
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+
+# Downloaded MediaPipe model (setup scripts download it)
+bodyzero/models/
+
+# Generated analysis and private pilot data
+bodyzero/results/
+bodyzero/videos/
+bodyzero/example_output/
+**/pose_cache/
+**/pose_cache_*/
+*.parquet
+*.csv.gz
+*.pkl
+*.pickle
+
+# Local editor and AI assistant settings
+.claude/
+.vscode/
+*.save
+
+# Backup files
+*.backup

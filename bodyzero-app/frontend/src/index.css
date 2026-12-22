@@ -1,0 +1,92 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  background-color: rgb(var(--bz-bg));
+  color: rgb(var(--bz-text));
+  font-family: 'Inter', sans-serif;
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgb(var(--bz-sidebar));
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--bz-accent));
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--bz-accent-bright));
+}
+
+/* Fade-in animation */
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.fade-in {
+  animation: fadeIn 0.6s ease forwards;
+}
+
+@keyframes fadeInScale {
+  from { opacity: 0; transform: scale(0.95); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+.fade-in-scale {
+  animation: fadeInScale 0.8s ease forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-in, .fade-in-scale { animation: none; opacity: 1; }
+}
+
+/* Light mode: the -300 status colours are made for dark cards; use darker shades that keep 4.5:1 on white */
+.light .text-red-300 { color: #B91C1C; }
+.light .text-amber-300 { color: #B45309; }
+.light .text-green-300 { color: #15803D; }
+.light .text-purple-300 { color: rgb(var(--bz-accent)); }
+.light .bg-red-950\/60, .light .bg-red-950\/40 { background-color: #FEE2E2; }
+.light .bg-green-950\/60, .light .bg-green-950\/40 { background-color: #DCFCE7; }
+.light .bg-amber-950\/60 { background-color: #FEF3C7; }
+.light .bg-purple-950\/60 { background-color: rgb(var(--bz-accent) / 0.12); }
+.light .border-red-900 { border-color: #FCA5A5; }
+.light .border-green-900 { border-color: #86EFAC; }
+
+/* Reports print on white paper: dark-theme text would be invisible once the browser drops backgrounds */
+@media print {
+  @page { margin: 14mm; }
+  body, * { background: transparent !important; color: #000 !important; box-shadow: none !important; }
+  section { border-color: #ccc !important; break-inside: avoid; }
+}
+
+@keyframes welcomeProgress {
+  from {
+    width: 0%;
+  }
+  to {
+    width: 100%;
+  }
+}
+
+.welcome-progress {
+  width: 0%;
+  animation: welcomeProgress 8s linear forwards;
+}
+

@@ -1,0 +1,7 @@
+matplotlib==3.11.2
+mediapipe==1.2.3
+numpy==2.4.6
+opencv-python-headless==5.0.0.93
+pandas==3.1.1
+scipy==1.17.1
+Flask==3.1.3

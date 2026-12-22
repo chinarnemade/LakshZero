@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sessions · BodyZero Analytics</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<nav><div><b>BodyZero Analytics</b><a href="/">Analyse</a><a href="/history" class="on">Sessions</a><a href="/label">Label frames</a></div></nav>
+<main>
+  <h1>Sessions</h1>
+  <p class="sub">Every analysed session. Pick an athlete to compare their Body Zero and BZDI across sessions.</p>
+
+  <section>
+    <label style="max-width:260px">Athlete<select id="who"><option value="">All athletes</option></select></label>
+    <img id="compare" class="chart" alt="Athlete across sessions" hidden>
+  </section>
+
+  <section>
+    <table>
+      <thead><tr><th>Athlete</th><th>Session</th><th class="num">Length</th><th class="num">Holds</th><th class="num">Mean BZDI</th><th>Drift</th><th>Flags</th><th></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="8" class="hint">Loading…</td></tr></tbody>
+    </table>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let all = [];
+function drift(s) {
+  const d = s.drift || {};
+  if (d.drift_vs_noise == null) return '<span class="hint">too short to judge</span>';
+  return d.drift_vs_noise >= 2 ? `<span class="tag">possible drift (${d.drift_vs_noise.toFixed(1)}×)</span>`
+                               : `<span class="tag ok">none beyond noise</span>`;
+}
+function flags(s) {
+  const f = [];
+  (s.stance_resets || []).forEach(r => f.push(`stance re-set ${Math.floor(r.t_s / 60)}:${String(Math.round(r.t_s % 60)).padStart(2, "0")}`));
+  if (s.camera_shift_max_px > 8) f.push(`camera moved ${Math.round(s.camera_shift_max_px)} px`);
+  return f.map(x => `<span class="tag">${esc(x)}</span>`).join("");
+}
+function render() {
+  const who = $("#who").value, list = all.filter(s => !who || s.shooter === who);
+  $("#rows").innerHTML = list.map(s => `<tr><td>${esc(s.shooter)}</td><td>${esc(s.session)}</td>
+    <td class="num">${s.duration_min.toFixed(0)} min</td><td class="num">${s.n_holds}</td><td class="num">${s.BZDI_mean.toFixed(2)}</td>
+    <td>${drift(s)}</td><td>${flags(s)}</td><td><a href="/?session=${encodeURIComponent(s.tag)}">Open</a></td></tr>`).join("")
+    || '<tr><td colspan="8" class="hint">No sessions yet.</td></tr>';
+  $("#compare").hidden = !who;
+  if (who) $("#compare").src = `/api/compare/${encodeURIComponent(who)}.png?t=${Date.now()}`;
+}
+fetch("/api/sessions").then(r => r.json()).then(list => {
+  all = list;
+  [...new Set(list.map(s => s.shooter))].forEach(n => $("#who").add(new Option(n, n)));
+  render();
+});
+$("#who").onchange = render;
+</script>
+</body>
+</html>

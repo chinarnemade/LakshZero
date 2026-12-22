@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BodyZero Analytics</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  #drop { border:2px dashed var(--line); border-radius:10px; padding:28px; text-align:center; cursor:pointer; color:var(--mute); }
+  #drop.over { border-color:var(--accent); background:#eef4ff; }
+  #drop strong { color:var(--ink); }
+  progress { width:100%; height:8px; margin-top:10px; }
+  .row { display:flex; gap:10px; align-items:center; }
+  #results a { margin-right:14px; }
+</style>
+</head>
+<body>
+<nav><div><b>BodyZero Analytics</b><a href="/" class="on">Analyse</a><a href="/history">Sessions</a><a href="/label">Label frames</a></div></nav>
+<main>
+  <form id="form">
+    <h1>Analyse a session</h1>
+    <p class="sub">Side-profile shooting video in, per-hold posture drift (BZDI) out. Everything stays on this computer.</p>
+
+    <section>
+      <h2>Video</h2>
+      <div id="drop" tabindex="0" role="button" aria-label="Choose a video file">
+        <strong>Drop a video here</strong> or click to choose (.mp4, .mov)
+        <input id="file" type="file" accept=".mp4,.mov,.m4v" hidden>
+        <div id="fileinfo" class="hint"></div>
+        <progress id="upbar" value="0" max="1" hidden></progress>
+      </div>
+    </section>
+
+    <section>
+      <h2>Athlete</h2>
+      <div class="grid">
+        <label>Saved athlete<select id="athlete"><option value="">New athlete…</option></select>
+          <span class="hint">Fills in the details below</span></label>
+        <label>Name *<input name="shooter" required maxlength="60" placeholder="e.g. Sayali"></label>
+        <label>Height (cm)<input name="height_cm" type="number" min="100" max="230" step="0.1" placeholder="e.g. 162">
+          <span class="hint">Converts results into centimetres</span></label>
+        <label>Sex<select name="sex"><option value="unspecified">Prefer not to say</option><option value="female">Female</option><option value="male">Male</option><option value="other">Other</option></select></label>
+        <label>Age<input name="age" type="number" min="8" max="90"></label>
+        <label>Shooting hand<select name="handedness"><option value="">—</option><option value="right">Right</option><option value="left">Left</option></select></label>
+        <label>Years shooting<input name="experience_years" type="number" min="0" max="60" step="0.5"></label>
+      </div>
+    </section>
+
+    <section>
+      <h2>Session</h2>
+      <div class="grid">
+        <label>Session label *<input name="session" required maxlength="60"><span class="hint">Usually the recording date</span></label>
+        <label>Type<select name="session_type"><option value="training">Training</option><option value="match simulation">Match simulation</option><option value="other">Other</option></select></label>
+        <label style="grid-column:1/-1">Notes<textarea name="notes" rows="2" maxlength="500" placeholder="e.g. new jacket, felt tired, break at 25 min, stance re-set at 20 min"></textarea></label>
+      </div>
+    </section>
+
+    <section>
+      <h2>Analysis</h2>
+      <div class="grid">
+        <label>Speed<select name="frame_step"><option value="1">Every frame (most detail)</option><option value="2">Every 2nd frame (about 2× faster)</option></select></label>
+        <label>Skip warm-up (minutes)<input name="start" type="number" min="0" step="0.5" placeholder="0"></label>
+        <label>Body Zero holds<input name="baseline" pattern="\d+-\d+" placeholder="auto"><span class="hint">Default: first 5 holds after minute 3</span></label>
+      </div>
+    </section>
+
+    <div class="row"><button id="go" type="submit">Analyse</button><button id="cancel" type="button" class="ghost" hidden>Cancel run</button></div>
+    <div id="formerr" class="err"></div>
+  </form>
+
+  <section id="progress" hidden>
+    <h2>Progress</h2>
+    <pre id="log" class="log"></pre>
+    <div id="runerr" class="err"></div>
+  </section>
+
+  <section id="results" hidden>
+    <h2 id="restitle">Results</h2>
+    <ul id="summary" class="summary"></ul>
+    <div id="links"></div>
+    <div id="imgs"></div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const form = $("#form"), drop = $("#drop"), fileIn = $("#file");
+let file = null, saved = [];
+form.session.value = new Date().toISOString().slice(0, 10);
+
+fetch("/athletes").then(r => r.json()).then(list => {
+  saved = list; list.forEach(a => $("#athlete").add(new Option(a.name, a.name)));
+});
+$("#athlete").onchange = e => {
+  const a = saved.find(x => x.name === e.target.value);
+  if (!a) return;
+  form.shooter.value = a.name;
+  for (const k of ["height_cm", "sex", "age", "handedness", "experience_years"]) form[k].value = a[k] ?? "";
+  if (!a.sex) form.sex.value = "unspecified";
+};
+
+const pick = f => { file = f; $("#fileinfo").textContent = f ? `${f.name} · ${(f.size / 1e9).toFixed(2)} GB` : ""; };
+drop.onclick = () => fileIn.click();
+drop.onkeydown = e => (e.key === "Enter" || e.key === " ") && fileIn.click();
+fileIn.onchange = () => pick(fileIn.files[0]);
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); pick(e.dataTransfer.files[0]); };
+
+function upload(f) {          // XHR, because fetch cannot report upload progress
+  return new Promise((ok, fail) => {
+    const x = new XMLHttpRequest(), bar = $("#upbar");
+    x.open("PUT", "/upload/" + encodeURIComponent(f.name));
+    bar.hidden = false;
+    x.upload.onprogress = e => { bar.value = e.loaded / e.total; };
+    x.onload = () => x.status === 200 ? ok(JSON.parse(x.responseText).name) : fail(x.responseText);
+    x.onerror = () => fail("upload failed");
+    x.send(f);
+  });
+}
+const clean = t => String(t).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+form.onsubmit = async e => {
+  e.preventDefault();
+  $("#formerr").textContent = "";
+  if (!file) { $("#formerr").textContent = "Choose a video first."; return; }
+  $("#go").disabled = true;
+  try {
+    const name = await upload(file);
+    const data = Object.fromEntries(new FormData(form)); data.video = name;
+    const r = await fetch("/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+    if (!r.ok) throw await r.text();
+    watch((await r.json()).tag);
+  } catch (err) { $("#formerr").textContent = clean(err); $("#go").disabled = false; }
+};
+$("#cancel").onclick = async () => {
+  if (!confirm("Stop this run? Finished minutes stay saved, so running it again continues from there.")) return;
+  await fetch("/cancel", { method: "POST" });
+};
+
+function watch(tag, past = false) {
+  $("#progress").hidden = past; $("#results").hidden = true; $("#cancel").hidden = past;
+  const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  const tick = async () => {
+    const r = await fetch("/status/" + encodeURIComponent(tag));
+    if (!r.ok) { $("#formerr").textContent = "Session not found."; return; }
+    const s = await r.json();
+    $("#log").textContent = s.log.join("\n"); $("#log").scrollTop = 1e9;
+    $("#runerr").textContent = s.errors.join("\n");
+    if (s.running) return setTimeout(tick, 3000);
+    $("#go").disabled = false; $("#cancel").hidden = true;
+    if (s.returncode !== 0) { $("#runerr").textContent ||= "The run stopped. See the log above."; return; }
+    const url = n => `/results/${encodeURIComponent(tag)}/${encodeURIComponent(n)}`;
+    $("#restitle").textContent = "Results · " + tag.replace(/_/g, " ");
+    $("#summary").innerHTML = s.summary_text.map(t => `<li>${esc(t)}</li>`).join("");
+    $("#links").innerHTML = s.files.filter(n => !n.endsWith(".png")).map(n => `<a href="${url(n)}" download>${n}</a>`).join("");
+    $("#imgs").innerHTML = ["timeline.png", "bzdi.png", "posture_trends.png", "stillness.png", "skeleton_overlay.png", "minutes_sheet.png"]
+      .filter(n => s.files.includes(n)).map(n => `<img class="chart" src="${url(n)}?t=${Date.now()}" alt="${n}">`).join("");
+    $("#results").hidden = false;
+    if (past) $("#results").scrollIntoView();
+  };
+  tick();
+}
+const past = new URLSearchParams(location.search).get("session");   // opened from the Sessions page
+if (past) { form.hidden = true; watch(past, true); }
+</script>
+</body>
+</html>

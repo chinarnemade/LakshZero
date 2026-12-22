@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Label frames · BodyZero Analytics</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  main { max-width:1200px; }
+  .wrap { display:grid; grid-template-columns:minmax(0, 1fr) 330px; gap:16px; align-items:start; }
+  #stage { position:relative; background:#11151c; border-radius:10px; display:flex; justify-content:center; height:calc(100vh - 150px); min-height:480px; }
+  #img { height:100%; width:auto; max-width:100%; object-fit:contain; cursor:crosshair; display:block; }
+  #marks { position:absolute; pointer-events:none; }
+  #loupe { width:100%; aspect-ratio:1; border:1px solid var(--line); border-radius:8px; background:#11151c; display:block; }
+  .pts button { display:flex; justify-content:space-between; width:100%; margin:4px 0; text-align:left; }
+  .pts button.cur { outline:2px solid var(--accent); }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:8px; vertical-align:middle; }
+  .nav2 { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+  details summary { cursor:pointer; color:var(--mute); font-size:13px; }
+  details p { font-size:13px; margin:6px 0; }
+</style>
+</head>
+<body>
+<nav><div><b>BodyZero Analytics</b><a href="/">Analyse</a><a href="/history">Sessions</a><a href="/label" class="on">Label frames</a></div></nav>
+<main>
+  <h1>Label frames</h1>
+  <p class="sub">Click where each body point really is. These clicks become the ground truth that shows whether the tracking, and our filtering, is accurate.</p>
+  <div class="wrap">
+    <div id="stage"><img id="img" alt="Frame to label"><canvas id="marks"></canvas></div>
+    <div>
+      <section>
+        <label>Session<select id="sess"><option value="">Choose…</option></select></label>
+        <p id="count" class="hint" style="margin:8px 0 0"></p>
+      </section>
+      <section id="panel" hidden>
+        <h2 id="ftitle">Frame</h2>
+        <div class="pts" id="pts"></div>
+        <div class="nav2">
+          <button type="button" class="ghost" id="hide">Not visible (V)</button>
+          <button type="button" class="ghost" id="prev">← Prev</button>
+          <button type="button" id="save">Save &amp; next (Enter)</button>
+        </div>
+        <p class="hint">Keys 1–5 pick a point. Hover the frame to magnify.</p>
+        <canvas id="loupe" width="300" height="300"></canvas>
+        <details><summary>Where exactly to click</summary>
+          <p><b>Nose</b>: the tip of the nose.</p>
+          <p><b>Shoulder</b>: the outer top of the shoulder joint nearest the camera (where arm meets torso), judged through the jacket.</p>
+          <p><b>Hip</b>: the side of the hip joint nearest the camera (the bony point at the top of the thigh), usually just below the jacket hem.</p>
+          <p><b>Knee</b>: the centre of the knee joint nearest the camera, seen from the side.</p>
+          <p><b>Ankle</b>: the outer ankle bone of the near foot, just above the shoe.</p>
+          <p>If you can't see a point well enough to place it within about 2 cm, press <b>Not visible</b>. A wrong click is worse than none.</p>
+        </details>
+      </section>
+      <section id="scorebox" hidden>
+        <h2>Accuracy so far</h2>
+        <button type="button" class="ghost" id="score">Score labelled frames</button>
+        <div id="scoret" style="margin-top:10px"></div>
+      </section>
+    </div>
+  </div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const COLORS = { nose: "#e74c3c", shoulder: "#f1c40f", hip: "#2ecc71", knee: "#3498db", ankle: "#9b59b6" };
+const img = $("#img"), marks = $("#marks"), loupe = $("#loupe");
+let tag = "", meta = null, i = 0, cur = 0, pts = {};
+
+fetch("/api/label/sessions").then(r => r.json()).then(list => list.forEach(s =>
+  $("#sess").add(new Option(`${s.tag.replace(/_/g, " ")} (${s.labelled}/${s.total})`, s.tag))));
+
+$("#sess").onchange = async e => {
+  tag = e.target.value; if (!tag) return;
+  $("#count").textContent = "Picking frames…";
+  meta = await (await fetch(`/api/label/${encodeURIComponent(tag)}/frames`)).json();
+  const first = meta.frames.findIndex((_, k) => !meta.labels[k]);
+  $("#panel").hidden = $("#scorebox").hidden = false;
+  show(first < 0 ? 0 : first);
+};
+
+function show(k) {
+  i = k; cur = 0;
+  pts = structuredClone(meta.labels[i] || {});
+  const f = meta.frames[i];
+  $("#ftitle").textContent = `Frame ${i + 1} of ${meta.frames.length} · ${Math.floor(f.t / 60)}:${String(Math.floor(f.t % 60)).padStart(2, "0")}${f.in_hold ? " · in a hold" : ""}`;
+  $("#count").textContent = `${Object.keys(meta.labels).length} of ${meta.frames.length} frames labelled`;
+  img.src = `/api/label/${encodeURIComponent(tag)}/img/${i}`;
+  list();
+}
+function list() {
+  $("#pts").innerHTML = meta.points.map((p, k) => {
+    const v = pts[p], state = v === undefined ? "—" : v === null ? "not visible" : "placed";
+    return `<button type="button" class="ghost ${k === cur ? "cur" : ""}" data-k="${k}"><span><span class="dot" style="background:${COLORS[p]}"></span>${k + 1}. ${p}</span><span class="hint">${state}</span></button>`;
+  }).join("");
+  $("#pts").querySelectorAll("button").forEach(b => b.onclick = () => { cur = +b.dataset.k; list(); });
+  draw();
+}
+// image pixel <-> full-frame pixel: the image is the crop box, shown scaled
+const crop = () => meta.frames[i].crop;
+const scale = () => img.clientWidth / img.naturalWidth;
+function draw() {
+  marks.width = img.clientWidth; marks.height = img.clientHeight;
+  marks.style.left = img.offsetLeft + "px"; marks.style.top = img.offsetTop + "px";
+  const g = marks.getContext("2d"), [x0, y0] = crop(), s = scale();
+  for (const p of meta.points) if (pts[p]) {
+    g.beginPath(); g.arc((pts[p][0] - x0) * s, (pts[p][1] - y0) * s, 5, 0, 7);
+    g.fillStyle = COLORS[p]; g.fill(); g.lineWidth = 1.5; g.strokeStyle = "#fff"; g.stroke();
+  }
+}
+img.onload = draw; window.onresize = draw;
+const advance = () => { cur = meta.points.findIndex(p => pts[p] === undefined); if (cur < 0) cur = meta.points.length - 1; list(); };
+img.onclick = e => {
+  const [x0, y0] = crop(), s = scale();
+  pts[meta.points[cur]] = [x0 + e.offsetX / s, y0 + e.offsetY / s];
+  advance();
+};
+img.onmousemove = e => {     // 4x magnifier around the cursor, with the already placed points
+  const g = loupe.getContext("2d"), s = scale(), sx = e.offsetX / s, sy = e.offsetY / s, r = loupe.width / 8;
+  g.imageSmoothingEnabled = false; g.fillStyle = "#11151c"; g.fillRect(0, 0, loupe.width, loupe.height);
+  g.drawImage(img, sx - r, sy - r, 2 * r, 2 * r, 0, 0, loupe.width, loupe.height);
+  const [x0, y0] = crop(), z = loupe.width / (2 * r);
+  for (const p of meta.points) if (pts[p]) {
+    g.beginPath(); g.arc((pts[p][0] - x0 - sx + r) * z, (pts[p][1] - y0 - sy + r) * z, 6, 0, 7); g.strokeStyle = COLORS[p]; g.lineWidth = 2; g.stroke();
+  }
+  g.strokeStyle = "#fff"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(loupe.width / 2, 0); g.lineTo(loupe.width / 2, loupe.height); g.moveTo(0, loupe.height / 2); g.lineTo(loupe.width, loupe.height / 2); g.stroke();
+};
+$("#hide").onclick = () => { pts[meta.points[cur]] = null; advance(); };
+$("#prev").onclick = () => i > 0 && show(i - 1);
+$("#save").onclick = async () => {
+  const missing = meta.points.filter(p => pts[p] === undefined);
+  if (missing.length) { alert("Place or mark as not visible: " + missing.join(", ")); return; }
+  const r = await fetch(`/api/label/${encodeURIComponent(tag)}/${i}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ points: pts }) });
+  if (!r.ok) { alert("Could not save: " + (await r.text()).replace(/<[^>]+>/g, " ")); return; }
+  meta.labels[i] = structuredClone(pts);
+  const next = meta.frames.findIndex((_, k) => k > i && !meta.labels[k]);
+  if (next >= 0) show(next); else { show(i); $("#count").textContent = "All frames in this session are labelled. Score them below."; }
+};
+document.onkeydown = e => {
+  if (!meta || e.target.tagName === "SELECT") return;
+  if (e.key >= "1" && e.key <= "5") { cur = +e.key - 1; list(); }
+  else if (e.key === "v" || e.key === "V") $("#hide").click();
+  else if (e.key === "Enter") { e.preventDefault(); $("#save").click(); }
+};
+$("#score").onclick = async () => {
+  $("#scoret").innerHTML = '<span class="hint">Scoring… (re-runs the filters, up to ~30 s for a long session)</span>';
+  const rows = await (await fetch(`/api/label/${encodeURIComponent(tag)}/score`)).json();
+  if (!rows.length) { $("#scoret").innerHTML = '<span class="hint">Label some frames first.</span>'; return; }
+  const esc = s => String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  $("#scoret").innerHTML = `<table><thead><tr><th>Point</th><th>Method</th><th class="num">n</th><th class="num">Mean error</th></tr></thead><tbody>${
+    rows.map(r => `<tr><td>${esc(r.landmark)}</td><td>${esc(r.variant)}</td><td class="num">${r.n}</td><td class="num">${r.mean_px.toFixed(1)} px<br><span class="hint">${r.mean_pct_bh.toFixed(2)} % BH</span></td></tr>`).join("")
+  }</tbody></table><p class="hint">Saved to results/${esc(tag)}/labels/score.csv</p>`;
+};
+</script>
+</body>
+</html>

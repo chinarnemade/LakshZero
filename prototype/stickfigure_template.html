@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BodyZero stick figure (prototype)</title>
+<style>
+  body { margin:0; font:13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#0f1218; color:#d9dee7; display:grid; grid-template-columns:1fr 330px; grid-template-rows:1fr auto; height:100vh; }
+  #view { position:relative; } #view canvas { display:block; }
+  aside { grid-row:1 / 3; grid-column:2; background:#161a22; padding:14px 16px; overflow:auto; border-left:1px solid #262c38; }
+  h1 { font-size:15px; margin:0 0 2px; } h2 { font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:#8a93a3; margin:16px 0 6px; }
+  .big { font-size:20px; font-variant-numeric:tabular-nums; } .mute { color:#8a93a3; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; } td { padding:2px 0; } td.r { text-align:right; }
+  #bar { grid-column:1; padding:8px 12px 10px; background:#161a22; border-top:1px solid #262c38; }
+  #bar .row { display:flex; gap:10px; align-items:center; margin-bottom:6px; flex-wrap:wrap; }
+  button, select { font:inherit; background:#232936; color:#d9dee7; border:1px solid #333b4a; border-radius:5px; padding:3px 9px; cursor:pointer; }
+  label { display:flex; gap:4px; align-items:center; color:#b8c0cc; }
+  #tl { width:100%; height:70px; display:block; cursor:pointer; }
+  .pill { display:inline-block; padding:0 7px; border-radius:9px; font-size:12px; } .hold { background:#1f4d33; color:#8ee0ae; } .rest { background:#333b4a; }
+  .legend span { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:middle; }
+</style>
+<script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js" } }</script>
+</head>
+<body>
+<div id="view"></div>
+<div id="bar">
+  <div class="row">
+    <button id="play">▶ Play</button><button id="back">◀ frame</button><button id="fwd">frame ▶</button>
+    <select id="speed"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select><span class="mute">× speed</span>
+    <label><input type="checkbox" id="ghost" checked>Body Zero ghost</label>
+    <label><input type="checkbox" id="vec" checked>Motion arrows (×10)</label>
+    <label><input type="checkbox" id="trail" checked>Nose trail (1 s)</label>
+    <label><input type="checkbox" id="low">Show low-confidence points</label>
+    <label><input type="checkbox" id="rawmode">Raw MediaPipe</label>
+  </div>
+  <canvas id="tl"></canvas>
+  <div class="mute legend"><span style="background:#2e7d4f"></span>hold <span style="background:#c8781e"></span>Body Zero holds <span style="background:#6aa6ff"></span>smoothed nose speed <span style="background:#e01b24"></span>noise floor · click or drag to jump · keys: space, ← →</div>
+</div>
+<aside>
+  <h1 id="title"></h1><div class="mute" id="modeinfo"></div>
+  <h2>Frame</h2>
+  <div class="big" id="time"></div>
+  <table>
+    <tr><td>Frame</td><td class="r" id="fno"></td></tr>
+    <tr><td>Gap since previous frame</td><td class="r" id="gap"></td></tr>
+    <tr><td>Status</td><td class="r" id="status"></td></tr>
+    <tr><td>Points ≥ 0.5 confidence</td><td class="r" id="nvis"></td></tr>
+  </table>
+  <h2>Change since previous frame</h2>
+  <table>
+    <tr><td>Upper-body movement</td><td class="r" id="mov"></td></tr>
+  </table>
+  <div class="mute" style="margin-top:6px">Biggest movers this frame</div>
+  <table id="movers"></table>
+  <h2>Smoothed speed (Kalman) vs noise floor</h2>
+  <table id="spd"></table>
+  <div class="mute" style="font-size:12px">Below the floor = indistinguishable from tracking noise.</div>
+  <h2>Difference from Body Zero</h2>
+  <table id="dev"></table>
+  <h2>Confidence (colour of points)</h2>
+  <div class="legend"><span style="background:#33d17a"></span>≥ 0.8 <span style="background:#f6d32d"></span>0.5–0.8 <span style="background:#e01b24"></span>&lt; 0.5 (faded / hidden)</div>
+</aside>
+<script type="module">
+import * as THREE from "three";
+const D = /*DATA*/null;
+const N = D.t.length, dec = b => new Int16Array(Uint8Array.from(atob(b), c => c.charCodeAt(0)).buffer);
+const AS = dec(D.smooth), AR = dec(D.raw), NS = D.show.length;
+const SLOT = new Array(33).fill(-1); D.show.forEach((j, k) => SLOT[j] = k);
+const G = j => D.ghost[SLOT[j]];   // Body Zero pose, stored per displayed point
+const NAMES = ["nose","L eye inner","L eye","L eye outer","R eye inner","R eye","R eye outer","L ear","R ear","mouth L","mouth R","L shoulder","R shoulder","L elbow","R elbow","L wrist","R wrist","L pinky","R pinky","L index","R index","L thumb","R thumb","L hip","R hip","L knee","R knee","L ankle","R ankle","L heel","R heel","L foot","R foot"];
+const BONES = [[0,7],[0,8],[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[24,26],[25,27],[26,28],[27,29],[28,30],[29,31],[30,32],[27,31],[28,32]];
+const UPPER = [0, 11, 12, 23, 24];
+const cmPerPx = D.height_cm ? 0.779 * D.height_cm / D.bh_px : null;
+let A = AS;   // cleaned + smoothed by default; the "Raw MediaPipe" box switches to AR
+const P = (i, j) => { const s = SLOT[j]; if (s < 0) return null; const k = (i * NS + s) * 3; return A[k] < 0 ? null : [A[k] / 2, A[k + 1] / 2, A[k + 2] / 100]; };
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const fmtLen = px => cmPerPx ? `${(px * cmPerPx).toFixed(2)} cm` : `${px.toFixed(1)} px`;
+const holdAt = t => D.holds.find(h => t >= h.t_start && t <= h.t_end);
+
+// per-frame upper-body movement (px), for the timeline
+const move = new Float32Array(N);
+for (let i = 1; i < N; i++) { let s = 0, n = 0; for (const j of UPPER) { const a = P(i, j), b = P(i - 1, j); if (a && b) { s += dist(a, b); n++; } } move[i] = n ? s / n : 0; }
+
+// ---- three.js scene: orthographic 2D, image coordinates with y flipped
+const view = document.getElementById("view");
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(devicePixelRatio); view.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0f1218);
+const cam = new THREE.OrthographicCamera(0, 1, 0, -1, -10, 10);
+function fit() {
+  const w = view.clientWidth, h = view.clientHeight; renderer.setSize(w, h);
+  let [x0, y0, x1, y1] = D.box; const bw = x1 - x0, bh = y1 - y0, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const s = Math.max(bw / w, bh / h);
+  cam.left = cx - w * s / 2; cam.right = cx + w * s / 2; cam.top = -(cy - h * s / 2); cam.bottom = -(cy + h * s / 2); cam.updateProjectionMatrix();
+  draw();
+}
+const seg = (n, opts) => { const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(n * 3), 3)); if (opts.vertexColors) g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(n * 3), 3)); return g; };
+const bonesG = seg(BONES.length * 2, { vertexColors: true }), bones = new THREE.LineSegments(bonesG, new THREE.LineBasicMaterial({ vertexColors: true }));
+const ghostG = seg(BONES.length * 2, {}), ghost = new THREE.LineSegments(ghostG, new THREE.LineBasicMaterial({ color: 0xc8781e, transparent: true, opacity: 0.55 }));
+const vecG = seg(66, {}), vecs = new THREE.LineSegments(vecG, new THREE.LineBasicMaterial({ color: 0x6aa6ff }));
+const trailG = seg(31, {}), trail = new THREE.Line(trailG, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6 }));
+const jointsG = seg(33, { vertexColors: true }); for (let j = 0; j < 33; j++) jointsG.attributes.position.setXYZ(j, 1e6, 1e6, 0); const joints = new THREE.Points(jointsG, new THREE.PointsMaterial({ size: 7, vertexColors: true, sizeAttenuation: false }));
+const floorG = seg(2, {}), floor = new THREE.Line(floorG, new THREE.LineDashedMaterial({ color: 0x444c5c, dashSize: 12, gapSize: 8 }));
+scene.add(ghost, floor, bones, trail, vecs, joints);
+{ const gp = ghostG.attributes.position; BONES.forEach(([a, b], k) => { gp.setXYZ(2 * k, G(a)[0], -G(a)[1], 0); gp.setXYZ(2 * k + 1, G(b)[0], -G(b)[1], 0); }); }
+const confColor = v => v >= 0.8 ? [0.2, 0.82, 0.48] : v >= 0.5 ? [0.96, 0.83, 0.18] : [0.88, 0.11, 0.14];
+
+let cur = 0, playing = false;
+function draw() {
+  const i = cur, showLow = document.getElementById("low").checked, fade = 0.12;
+  const bp = bonesG.attributes.position, bc = bonesG.attributes.color;
+  BONES.forEach(([a, b], k) => {
+    const pa = P(i, a), pb = P(i, b); const ok = pa && pb && (showLow || Math.min(pa[2], pb[2]) >= 0.5);
+    if (!ok) { bp.setXYZ(2 * k, 0, 0, 0); bp.setXYZ(2 * k + 1, 0, 0, 0); return; }
+    bp.setXYZ(2 * k, pa[0], -pa[1], 0); bp.setXYZ(2 * k + 1, pb[0], -pb[1], 0);
+    const c = confColor(Math.min(pa[2], pb[2])).map(x => Math.min(pa[2], pb[2]) < 0.5 ? x * 0.5 : x);
+    bc.setXYZ(2 * k, ...c); bc.setXYZ(2 * k + 1, ...c);
+  });
+  bp.needsUpdate = bc.needsUpdate = true; bonesG.computeBoundingSphere();
+  const jp = jointsG.attributes.position, jc = jointsG.attributes.color, vp = vecG.attributes.position;
+  for (const j of D.show) {
+    const p = P(i, j), q = i > 0 ? P(i - 1, j) : null, vis = p && (showLow || p[2] >= 0.5);
+    if (!vis) { jp.setXYZ(j, 1e6, 1e6, 0); vp.setXYZ(2 * j, 0, 0, 0); vp.setXYZ(2 * j + 1, 0, 0, 0); continue; }
+    jp.setXYZ(j, p[0], -p[1], 1); jc.setXYZ(j, ...confColor(p[2]).map(x => p[2] < 0.5 ? x * 0.5 + fade : x));
+    if (q) { vp.setXYZ(2 * j, p[0], -p[1], 0.5); vp.setXYZ(2 * j + 1, p[0] + (p[0] - q[0]) * 10, -(p[1] + (p[1] - q[1]) * 10), 0.5); }
+    else { vp.setXYZ(2 * j, 0, 0, 0); vp.setXYZ(2 * j + 1, 0, 0, 0); }
+  }
+  jp.needsUpdate = jc.needsUpdate = vp.needsUpdate = true; jointsG.computeBoundingSphere(); vecG.computeBoundingSphere();
+  const tp = trailG.attributes.position; let last = P(i, 0);
+  for (let k = 0; k < 31; k++) { const p = P(Math.max(0, i - 30 + k), 0) || last; if (p) { last = p; tp.setXYZ(k, p[0], -p[1], 0.2); } }
+  tp.needsUpdate = true; trailG.computeBoundingSphere();
+  // floor line at the heels' lowest point this frame
+  const heels = [29, 30, 31, 32].map(j => P(i, j)).filter(Boolean); const fy = heels.length ? Math.max(...heels.map(p => p[1])) : null;
+  if (fy) { floorG.attributes.position.setXYZ(0, D.box[0], -fy, 0); floorG.attributes.position.setXYZ(1, D.box[2], -fy, 0); floorG.attributes.position.needsUpdate = true; floor.computeLineDistances(); }
+  ghost.visible = document.getElementById("ghost").checked; vecs.visible = document.getElementById("vec").checked; trail.visible = document.getElementById("trail").checked;
+  renderer.render(scene, cam);
+  panel(); timeline();
+}
+
+function panel() {
+  const i = cur, t = D.t[i], h = holdAt(t), $ = id => document.getElementById(id);
+  $("time").textContent = `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, "0")}`;
+  $("fno").textContent = `${i + 1} / ${N}`;
+  const gap = D.gap[i];
+  $("gap").innerHTML = i ? `${gap} ms ${Math.abs(gap - 33.3) > 6.7 ? '<span class="mute">(irregular)</span>' : ""}` : "—";
+  $("status").innerHTML = h ? `<span class="pill hold">hold ${h.hold}${h.hold >= D.baseline[0] && h.hold <= D.baseline[1] ? " · Body Zero" : ""} · BZDI ${h.BZDI.toFixed(2)}</span>` : '<span class="pill rest">not aiming</span>';
+  let nv = 0; for (const j of D.show) { const p = P(i, j); if (p && p[2] >= 0.5) nv++; } $("nvis").textContent = `${nv} / ${NS}`;
+  const mode = A === AR ? "raw" : "smoothed";
+  $("mov").textContent = i ? `${fmtLen(move[i])} (${mode})` : "—";
+  if (D.speed) $("spd").innerHTML = ["nose", "shoulder", "hip"].map(n => {
+    const v = D.speed[n][i], f = D.floor[n], k = cmPerPx ? D.bh_px * cmPerPx / 100 : 1, u = cmPerPx ? "cm/s" : "% BH/s";
+    return `<tr><td>${n}</td><td class="r">${(v * k).toFixed(2)} ${u} ${v > f ? '<span class="pill hold">above noise</span>' : '<span class="pill rest">noise level</span>'}</td></tr>`;
+  }).join("");
+  const m = []; if (i) for (const j of D.show) { const a = P(i, j), b = P(i - 1, j); if (a && b && a[2] >= 0.5) m.push([NAMES[j], dist(a, b)]); }
+  $("movers").innerHTML = m.sort((x, y) => y[1] - x[1]).slice(0, 5).map(([n, d]) => `<tr><td>${n}</td><td class="r">${fmtLen(d)}</td></tr>`).join("");
+  $("dev").innerHTML = [[0, "Nose"], [12, "R shoulder"], [24, "R hip"], [26, "R knee"], [28, "R ankle"]].map(([j, n]) => {
+    const p = P(i, j), g = G(j); if (!p || !g) return "";
+    const dx = p[0] - g[0], dy = g[1] - p[1];
+    return `<tr><td>${n}</td><td class="r">${dx >= 0 ? "+" : ""}${fmtLen(dx)} fwd, ${dy >= 0 ? "+" : ""}${fmtLen(dy)} up</td></tr>`;
+  }).join("");
+}
+
+// ---- timeline: holds + upper-body movement, click/drag to seek
+const tl = document.getElementById("tl"), tg = tl.getContext("2d");
+function timeline() {
+  const w = tl.width = tl.clientWidth * devicePixelRatio, h = tl.height = tl.clientHeight * devicePixelRatio, T = D.t[N - 1];
+  tg.fillStyle = "#11151c"; tg.fillRect(0, 0, w, h);
+  for (const hd of D.holds) { tg.fillStyle = hd.hold >= D.baseline[0] && hd.hold <= D.baseline[1] ? "#c8781e55" : "#2e7d4f66"; tg.fillRect(hd.t_start / T * w, 0, (hd.t_end - hd.t_start) / T * w, h); }
+  const sig = D.speed ? D.speed.nose : move, cap = D.speed ? D.floor.nose * 4 : 6;
+  tg.strokeStyle = "#6aa6ff"; tg.lineWidth = 1; tg.beginPath();
+  for (let x = 0; x < w; x++) { const i0 = Math.floor(x / w * N), i1 = Math.max(i0 + 1, Math.floor((x + 1) / w * N)); let mx = 0; for (let i = i0; i < i1 && i < N; i++) mx = Math.max(mx, sig[i] || 0); const y = h - Math.min(mx, cap) / cap * (h - 4); x ? tg.lineTo(x, y) : tg.moveTo(x, y); }
+  tg.stroke();
+  if (D.speed) { const fy = h - D.floor.nose / cap * (h - 4); tg.strokeStyle = "#e01b24"; tg.setLineDash([4, 4]); tg.beginPath(); tg.moveTo(0, fy); tg.lineTo(w, fy); tg.stroke(); tg.setLineDash([]); } tg.fillStyle = "#fff"; tg.fillRect(D.t[cur] / T * w - 1, 0, 2 * devicePixelRatio, h);
+}
+const seekX = e => { const r = tl.getBoundingClientRect(); seekT((e.clientX - r.left) / r.width * D.t[N - 1]); };
+let drag = false; tl.onmousedown = e => { drag = true; seekX(e); }; onmousemove = e => drag && seekX(e); onmouseup = () => drag = false;
+function seekT(t) { let lo = 0, hi = N - 1; while (lo < hi) { const m = (lo + hi) >> 1; D.t[m] < t ? lo = m + 1 : hi = m; } cur = lo; draw(); }
+
+// ---- playback on the real (variable) timestamps
+let clock = 0, lastNow = 0;
+function tick(now) {
+  if (playing) { clock += (now - lastNow) / 1000 * +document.getElementById("speed").value; if (clock >= D.t[N - 1]) { clock = D.t[N - 1]; toggle(); } seekT(clock); }
+  lastNow = now; requestAnimationFrame(tick);
+}
+function toggle() { playing = !playing; clock = D.t[cur]; document.getElementById("play").textContent = playing ? "❚❚ Pause" : "▶ Play"; }
+document.getElementById("play").onclick = toggle;
+document.getElementById("back").onclick = () => { cur = Math.max(0, cur - 1); draw(); };
+document.getElementById("fwd").onclick = () => { cur = Math.min(N - 1, cur + 1); draw(); };
+["ghost", "vec", "trail", "low"].forEach(id => document.getElementById(id).onchange = draw);
+function setMode() {
+  A = document.getElementById("rawmode").checked ? AR : AS;
+  for (let i = 1; i < N; i++) { let s = 0, n = 0; for (const j of UPPER) { const a = P(i, j), b = P(i - 1, j); if (a && b) { s += dist(a, b); n++; } } move[i] = n ? s / n : 0; }
+  document.getElementById("modeinfo").textContent = A === AR
+    ? "Raw MediaPipe: each frame estimated on its own, no cleaning. Leg jumps here are tracking errors."
+    : "Cleaned: left/right swaps fixed, leg glitches removed, Kalman-smoothed (legs smoothed harder: they are planted).";
+  draw();
+}
+document.getElementById("rawmode").onchange = setMode;
+onkeydown = e => { if (e.key === " ") { e.preventDefault(); toggle(); } if (e.key === "ArrowLeft") { cur = Math.max(0, cur - 1); draw(); } if (e.key === "ArrowRight") { cur = Math.min(N - 1, cur + 1); draw(); } };
+document.getElementById("title").textContent = D.tag.replace(/_/g, " ") + " · stick figure";
+onresize = fit; fit(); setMode(); requestAnimationFrame(tick);
+</script>
+</body>
+</html>
